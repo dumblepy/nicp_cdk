@@ -74,7 +74,7 @@ build:
   steps:
     - type: script
       commands:
-        - bash -c 'if [ "${DFX_NETWORK:-local}" = "local" ]; then nicp developmentBuild; else nicp productionBuild; fi'
+        - bash -c 'if [ "${DFX_NETWORK:-local}" = "local" ]; then nicp dev; else nicp build; fi'
 """
 
 const backendGitignore = """
@@ -318,7 +318,9 @@ The entry point is [`backend/src/main.nim`](./src/main.nim).
 
 ## Build Output
 
-When `ICP_WASM_OUTPUT_PATH` is set, the final `main.wasm` is copied there after the build finishes.
+Use `nicp dev --opt` for stronger size optimization without release compilation. All modes require Binaryen (`wasm-opt`) and `ic-wasm`.
+
+When `ICP_WASM_OUTPUT_PATH` is set, only the completed WASM is published there; otherwise it is written to `main.wasm` in the invocation directory.
 """
 
 proc renderRootReadme(projectName: string, hasFrontend: bool): string =
@@ -379,7 +381,7 @@ cd backend
 nicp dev
 ```
 
-Use `nicp build` instead of `nicp dev` for a release-oriented build.
+Use `nicp dev --opt` for size-focused development builds or `nicp build` for release builds.
 Pass `none` as the second argument to `nicp new` if you want a backend-only project.
 
 {frontendRunBlock}

@@ -20,6 +20,7 @@ trap cleanup_icp_state EXIT
 nimble uninstall nicp_cdk -yi >/dev/null 2>&1 || true
 nimble install -y
 nicp cHeaders
+bash tests/test_nicp_build.sh
 
 free_icp_gateway_port
 cleanup_icp_state

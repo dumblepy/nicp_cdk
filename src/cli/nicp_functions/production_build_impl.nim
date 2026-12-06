@@ -1,9 +1,5 @@
 import ./wasm_build
 
 proc build*(): int =
-  ## Build WASM only with -d:release (production).
-  compileWasm(release = true)
-
-proc productionBuild*(): int =
-  ## Backward-compatible alias for `nicp build`.
-  build()
+  ## Production build: -d:release, -O3 and shrink.
+  compileWasm(release = true, wasmOpt = woO3)

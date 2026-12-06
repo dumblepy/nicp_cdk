@@ -1,3 +1,19 @@
+## nicp のビルドコマンド
+
+| コマンド | Nim コンパイル | wasm-opt | shrink |
+| --- | --- | --- | --- |
+| `nicp dev` | 開発 | -O1 | 有効 |
+| `nicp dev --opt` | 開発 | -Oz | 有効 |
+| `nicp build` | -d:release | -O3 | 有効 |
+
+通常のローカル開発は `nicp dev`。サイズ制限を超える場合は明示的に `nicp dev --opt` を選ぶ。両者の Nim コンパイル条件は同じで、release/LTO を暗黙に追加せず、Nim cache を再利用できる。プロジェクト固有の config.nims は維持する。自動 fallback は行わない。
+
+全モードで Binaryen の wasm-opt と ic-wasm が必要。wasi2ic は `NICP_SKIP_WASI2IC=1` の場合のみ省略する。最適化・shrink 後に Candid metadata を付与する。中間ファイルは一時ディレクトリに隔離し、正常完了時のみ成果物を公開する。失敗は非0終了。相対 ICP_WASM_OUTPUT_PATH は呼び出し元ディレクトリ基準、未設定時は呼び出し元の main.wasm。工程別時間（ms）と出力サイズ（bytes）を表示する。
+
+**移行:** 旧 `nicp developmentBuild` は `nicp dev`、旧 `nicp productionBuild` は `nicp build` に置換する。旧コマンドの互換 alias は提供しない。他の nicp コマンド・ndfx は変更しない。
+
+[IC の制限](https://docs.internetcomputer.org/references/resource-limits/)は対象 replica で確認する。WASM 全体サイズや gzip サイズではなく code section も確認すること。比較測定では同一ソース、同一 toolchain、同一 archive で各モードの工程時間、wasm-objdump -h（任意の WABT）、実 install/upgrade、API 動作を記録する。大型 canister の比較実測は未実施で、サイズ制限を満たすことは保証しない。
+
 Rust製ic0  
 https://github.com/dfinity/cdk-rs/blob/main/ic0/src/ic0.rs
 
