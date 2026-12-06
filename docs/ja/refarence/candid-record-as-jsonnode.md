@@ -1,5 +1,39 @@
 # NimによるCandidレコード動的表現の詳細設計
 
+## 現行API：ベクタ、blob、レコードフィールド
+
+Candidのベクタには実装上、次の2種類の表現があります。以降の詳細設計には検討段階の型名も含まれるため、現行APIはこの表を参照してください。
+
+| 型 | ベクタのkind | 格納フィールド | アクセサ |
+| --- | --- | --- | --- |
+| `CandidValue` | `ctVec` | `vecVal: seq[CandidValue]` | `getItems()` |
+| `CandidRecord` | `ckArray` | `elems: seq[CandidRecord]` | `getArray()` |
+
+`CandidRecord` の文字列インデックス演算子が返すのは **CandidRecord** であり、`CandidValue` ではありません。文字列キーを直接検索し、見つからない場合は `candidHash(key)` の10進文字列表現で検索します（デコードされたレコードには数値のフィールドIDが格納されます）。ベクタフィールドには `record["events"].getArray()` を使用し、`vecVal` や `getItems()` は使用しません。デコード済みレコードはハッシュ値の10進文字列をキーとして直接指定することもできます。
+
+`candidValueToCandidRecord(value)` は `ctVec` を `ckArray` に変換し、`recordToCandidValue(record)` はその逆を行います。ベクタの各要素も再帰的に変換されます。これらは明示的な変換であり、別名フィールドや暗黙変換ではありません。
+
+```nim
+import nicp_cdk
+
+# Candid: record { events : vec record { name : text } }
+let event = newCRecordEmpty()
+event["name"] = newCandidText("transfer")
+let root = newCRecordEmpty()
+root["events"] = newCandidVec(@[newCandidRecord(event)])
+
+let events: CandidRecord = root["events"]
+let rows: seq[CandidRecord] = events.getArray()
+doAssert rows[0]["name"].getStr() == "transfer"
+
+let vecValue = recordToCandidValue(events)
+let items: seq[CandidValue] = vecValue.getItems()
+doAssert items[0].kind == ctRecord
+doAssert candidValueToCandidRecord(vecValue).getArray().len == 1
+```
+
+blobはCandidのワイヤ形式では `vec nat8` です。`newCandidBlob(bytes)` は `ctBlob` を生成しますが、デコードされた `vec nat8` は `ctNat8` 要素を持つ `ctVec` になります。`CandidValue.getBlob()` は両方の表現（空の場合も含む）を受け付け、`seq[uint8]` を返します。それ以外のkindや、`ctNat8` 以外の要素を含むベクタでは `ValueError` を送出します。`canConvertToBlob()` も同じkindの判定に従います。`CandidRecord.getBlob()` は同様に `ckBlob` と `ckNat8` の配列を受け付けます。`getItems()` と `getArray()` は引き続きベクタ専用で、バイト列には `getBlob()` を使用します。空ベクタには要素型を推定するための要素がないため、アクセサは空ベクタも受け付けます。
+
 ## 背景と目的
 
 ICP（Internet Computer）向けのCanister開発において、データのシリアライズ形式である**Candid**をNim言語で扱うため、動的な値表現が必要です。特にCandidの`record`型はフィールド名がハッシュ化された数値IDで管理されますが、開発者には文字列キーで直感的に操作できるようにしたいと考えています。また、Candidにはブール値や数値、文字列、配列、ネストしたレコード、オプション型、バリアント型、プリンシパル（Principal）など**多様なデータ型**が存在します。これらをNim上でJSONのように扱える**動的データ構造**とし、さらにJSONライクなテキスト表現への変換機能も提供することが目標です。

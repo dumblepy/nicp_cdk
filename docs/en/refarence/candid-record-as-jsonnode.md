@@ -1,5 +1,39 @@
 # Detailed Design of Candid Record Dynamic Representation in Nim
 
+## Current API: vectors, blobs and record fields
+
+The implementation distinguishes two representations of Candid vectors. The historical design sections below use tentative type names; use this table for the actual API.
+
+| Type | Vector kind | Storage | Accessor |
+| --- | --- | --- | --- |
+| `CandidValue` | `ctVec` | `vecVal: seq[CandidValue]` | `getItems()` |
+| `CandidRecord` | `ckArray` | `elems: seq[CandidRecord]` | `getArray()` |
+
+String indexing on a `CandidRecord` returns another **CandidRecord**, not a `CandidValue`. It first looks up the literal key, then the decimal string of `candidHash(key)` (decoded Candid records store numeric field IDs). Use `record["events"].getArray()` for a vector field, not `vecVal` or `getItems()`. The decimal hash string itself can also be passed as the key on decoded records.
+
+Use `candidValueToCandidRecord(value)` to convert a `ctVec` to a `ckArray`, and `recordToCandidValue(record)` for the reverse conversion. Vector elements are converted recursively. These are explicit conversions, not aliases or implicit casts.
+
+```nim
+import nicp_cdk
+
+# Candid: record { events : vec record { name : text } }
+let event = newCRecordEmpty()
+event["name"] = newCandidText("transfer")
+let root = newCRecordEmpty()
+root["events"] = newCandidVec(@[newCandidRecord(event)])
+
+let events: CandidRecord = root["events"]
+let rows: seq[CandidRecord] = events.getArray()
+doAssert rows[0]["name"].getStr() == "transfer"
+
+let vecValue = recordToCandidValue(events)
+let items: seq[CandidValue] = vecValue.getItems()
+doAssert items[0].kind == ctRecord
+doAssert candidValueToCandidRecord(vecValue).getArray().len == 1
+```
+
+A blob is Candid's `vec nat8` on the wire. `newCandidBlob(bytes)` produces a `ctBlob`, while decoding a Candid `vec nat8` produces a `ctVec` of `ctNat8` values. `CandidValue.getBlob()` accepts both representations, including empty ones, and returns `seq[uint8]`. It raises `ValueError` for unrelated kinds or any non-`ctNat8` vector element. `canConvertToBlob()` follows the same kind checks. `CandidRecord.getBlob()` likewise accepts `ckBlob` and arrays of `ckNat8`. `getItems()` and `getArray()` remain vector-only accessors; use `getBlob()` for bytes. An empty vector has no elements from which to infer a type, so the accessor accepts it.
+
 ## Background and Purpose
 
 In the development of Canisters for ICP (Internet Computer), a dynamic value representation is required to handle **Candid**, the data serialization format, in the Nim language. Specifically, Candid's `record` type manages field names with hashed numerical IDs, but developers want to operate intuitively with string keys. Candid also has **diverse data types** such as boolean values, various numbers, strings, arrays, nested records, option types, variant types, and Principal. The goal is to treat these as a **dynamic data structure** in Nim, similar to JSON, and to provide a conversion function to a JSON-like text representation.
