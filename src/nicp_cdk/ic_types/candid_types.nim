@@ -735,7 +735,7 @@ proc newCandidVecBlob*(blobs: seq[seq[uint8]]): CandidValue =
 # ================================================================================
 
 proc getItems*(cv: CandidValue): seq[CandidValue] =
-  ## CandidValueからVec型として要素を取得（統一内部表現から変換）
+  ## Return ctVec elements as CandidValue items; ctBlob is not a ctVec.
   if cv.kind != ctVec:
     raise newException(ValueError, "CandidValue is not a vector type, got: " & $cv.kind)
   
@@ -743,19 +743,19 @@ proc getItems*(cv: CandidValue): seq[CandidValue] =
   return cv.vecVal
 
 proc getBlob*(cv: CandidValue): seq[uint8] =
-  ## CandidValueからBlob型として要素を取得（統一内部表現から変換）
-  if cv.kind != ctVec:
+  ## Return bytes from ctBlob or a ctVec containing only ctNat8 elements.
+  ## Empty blobs and vectors are accepted. Other kinds raise ValueError.
+  case cv.kind:
+  of ctBlob:
+    result = cv.blobVal
+  of ctVec:
+    result = newSeqOfCap[uint8](cv.vecVal.len)
+    for item in cv.vecVal:
+      if item.kind != ctNat8:
+        raise newException(ValueError, "Vector contains non-nat8 element, cannot convert to blob. Element type: " & $item.kind)
+      result.add(item.nat8Val)
+  else:
     raise newException(ValueError, "CandidValue is not a vector type (or blob), got: " & $cv.kind)
-  
-  # 統一内部表現から uint8 seq に変換
-  var blobData = newSeq[uint8]()
-  for item in cv.vecVal:
-    if item.kind == ctNat8:
-      blobData.add(uint8(item.natVal))
-    else:
-      raise newException(ValueError, "Vector contains non-nat8 element, cannot convert to blob. Element type: " & $item.kind)
-  
-  return blobData
 
 proc asBlobValue*(data: seq[uint8]): CandidValue =
   ## seq[uint8]を明示的にBlob用CandidValueとして作成（Record挿入用）
@@ -789,5 +789,5 @@ proc isVecNat8*(cv: CandidValue): bool =
   return true
 
 proc canConvertToBlob*(cv: CandidValue): bool =
-  ## CandidValueがBlob型に変換可能かチェック
-  return isVecNat8(cv)
+  ## Whether getBlob accepts this value (including an empty ctVec).
+  return cv.kind == ctBlob or isVecNat8(cv)

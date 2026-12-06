@@ -141,11 +141,8 @@ proc getPrincipal*(cv: CandidValue): Principal =
     raise newException(ValueError, "Expected principal type")
   cv.principalVal
 
-proc getBlob*(cv: CandidValue): seq[uint8] =
-  ## CandidValueからバイト配列に変換
-  if cv.kind != ctBlob:
-    raise newException(ValueError, "Expected blob type")
-  cv.blobVal
+# Re-export the single accessor so both modules expose the same contract.
+export candid_types.getBlob
 
 # ================================================================================
 # 型判定ヘルパー関数
