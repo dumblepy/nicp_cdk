@@ -21,7 +21,8 @@ Another motivational essay:
 - [WASI SDK (includes Clang)](https://github.com/WebAssembly/wasi-sdk)  
 - [ic-wasi-polyfill](https://github.com/wasm-forge/ic-wasi-polyfill)  
 - [wasi2ic](https://github.com/wasm-forge/wasi2ic)  
-- [Binaryen (`wasm-opt`)](https://github.com/WebAssembly/binaryen) (required for production builds)
+- [Binaryen (`wasm-opt`)](https://github.com/WebAssembly/binaryen) (required for all build modes)
+- [ic-wasm](https://github.com/dfinity/ic-wasm) (shrink and Candid metadata)
 - [Internet Computer SDK](https://internetcomputer.org/docs/current/developer-docs/setup/install/sdk-install)  
 
 ### Optional
@@ -104,6 +105,22 @@ nimble install https://github.com/dumblepy/nicp_cdk
 ```
 
 Now you can use the `nicp` command.
+
+## Build commands
+
+| Command | Nim compilation | Binaryen | Shrink |
+| --- | --- | --- | --- |
+| `nicp dev` | development | `-O1` | yes |
+| `nicp dev --opt` | development | `-Oz` | yes |
+| `nicp build` | `-d:release` | `-O3` | yes |
+
+Use `nicp dev` for local iteration. If the module exceeds the target replica's code-section limit, explicitly choose `nicp dev --opt`. Both dev modes use identical Nim compilation settings, allowing reuse of the Nim cache. Neither adds release mode or LTO; project-specific flags still apply. There is no automatic fallback.
+
+All modes run wasi2ic (unless `NICP_SKIP_WASI2IC=1`), wasm-opt, ic-wasm shrink and public Candid metadata. Binaryen and ic-wasm are required on PATH. Intermediate files are isolated, and a previous final output is preserved if a stage fails. Relative `ICP_WASM_OUTPUT_PATH` is resolved from the invocation directory; without it, the output is `main.wasm` in that directory. Logs report stage elapsed milliseconds and output bytes.
+
+**Migration:** replace `nicp developmentBuild` with `nicp dev`, and `nicp productionBuild` with `nicp build` in scripts and canister.yaml. The old commands are removed, not aliases. The only additional build option is `dev --opt`. Other nicp commands and the separate ndfx CLI are unchanged.
+
+See [IC resource limits](https://docs.internetcomputer.org/references/resource-limits/). Total WASM size is not code-section size; gzip does not reduce the decoded code section. Compare the three modes using identical sources, tools and archives, stage timings, `wasm-objdump -h` (optional WABT), actual install/upgrade and representative calls. Large-canister measurements are not yet available; no mode guarantees installability.
 
 ## Create a new project
 

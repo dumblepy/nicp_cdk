@@ -40,7 +40,7 @@ printf '%s' "$stage" >"$out"
 SH
 chmod +x "$tools/mock"
 for tool in nim wasi2ic wasm-opt ic-wasm; do
-  ln -s mock "$tools/$tool"
+  cp "$tools/mock" "$tools/$tool"
 done
 cd "$caller"
 export ICP_WASM_OUTPUT_PATH="out dir/result.wasm"

@@ -14,4 +14,6 @@ The entry point is [`backend/src/main.nim`](./src/main.nim).
 
 ## Build Output
 
-When `ICP_WASM_OUTPUT_PATH` is set, the final `main.wasm` is copied there after the build finishes.
+Use `nicp dev --opt` for stronger size optimization without release compilation. All modes require Binaryen (`wasm-opt`) and `ic-wasm`.
+
+When `ICP_WASM_OUTPUT_PATH` is set, only the completed WASM is published there; otherwise it is written to `main.wasm` in the invocation directory.
