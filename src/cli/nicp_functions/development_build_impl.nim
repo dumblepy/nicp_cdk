@@ -1,9 +1,5 @@
 import ./wasm_build
 
-proc dev*(): int =
-  ## Build WASM only for local iteration.
-  compileWasm(release = false)
-
-proc developmentBuild*(): int =
-  ## Backward-compatible alias for `nicp dev`.
-  dev()
+proc dev*(opt = false): int =
+  ## Development build: -O1 + shrink; --opt selects -Oz + shrink.
+  compileWasm(release = false, wasmOpt = (if opt: woOz else: woO1))

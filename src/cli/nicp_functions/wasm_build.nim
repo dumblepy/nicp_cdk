@@ -1,10 +1,9 @@
-import std/os
-import std/osproc
+import std/[monotimes, os, osproc, tempfiles, times]
 
+type WasmOptLevel* = enum
+  woO1, woOz, woO3
 
-proc removeByGlob(pattern: string) =
-  for path in walkFiles(pattern):
-    removeFile(path)
+const WasmOptFlags: array[WasmOptLevel, string] = ["-O1", "-Oz", "-O3"]
 
 proc findProjectRoot(startDir: string): string =
   var dir = startDir
@@ -48,7 +47,7 @@ proc resolveMainPath(projectDir: string, projectName: string): string =
 proc resolveOutputPath(projectDir: string): string =
   let outputPath = getEnv("ICP_WASM_OUTPUT_PATH")
   if outputPath.len > 0:
-    return outputPath
+    return absolutePath(outputPath, projectDir)
   return projectDir / "main.wasm"
 
 proc resolveCandidPath(projectDir, originalDir: string, projectName: string): string =
@@ -71,112 +70,113 @@ proc ensureParentDir(path: string) =
   if dir.len > 0 and not dirExists(dir):
     createDir(dir)
 
-proc compileWasm*(release: bool, wasiTmp = "wasi.wasm"): int =
+proc runStage(label: string; args: openArray[string]; output: string): int =
+  let started = getMonoTime()
+  let command = quoteShellCommand(args)
+  echo command
+  let (log, code) = execCmdEx(command)
+  let elapsed = (getMonoTime() - started).inMilliseconds
+  if code != 0:
+    stderr.writeLine(label & " failed (" & $elapsed & " ms, exit " & $code & ")")
+    if log.len > 0:
+      stderr.writeLine(log)
+    return code
+  if not fileExists(output) or getFileSize(output) == 0:
+    stderr.writeLine(label & " did not produce a non-empty output: " & output)
+    return 1
+  echo label, ": ", elapsed, " ms, ", getFileSize(output), " bytes"
+  return 0
+
+proc compileWasmImpl(release: bool; wasmOpt: WasmOptLevel): int =
+  let started = getMonoTime()
   let originalDir = getCurrentDir()
   let projectDir = findProjectRoot(originalDir)
   let projectName = resolveProjectName(projectDir)
   let mainPath = resolveMainPath(projectDir, projectName)
   let candidPath = resolveCandidPath(projectDir, originalDir, projectName)
+  let outputPath = resolveOutputPath(originalDir)
+  let skipWasi2ic = getEnv("NICP_SKIP_WASI2IC") == "1"
 
   if mainPath.len == 0:
-    stderr.writeLine(
-      "Error: main.nim not found. Expected src/main.nim, backend/src/main.nim, or src/<project>_backend/main.nim in the current directory."
-    )
+    stderr.writeLine("Error: main.nim not found in the project.")
+    return 1
+  if candidPath.len == 0:
+    stderr.writeLine("Error: backend.did not found in the project.")
     return 1
 
-  var wasmOptPath = ""
-  if release:
-    wasmOptPath = findExe("wasm-opt")
-    if wasmOptPath.len == 0:
-      stderr.writeLine(
-        "Error: wasm-opt was not found on PATH. Install Binaryen and make wasm-opt available on PATH."
-      )
+  # Resolve tools before changing cwd or touching build outputs.
+  let nimPath = findExe("nim")
+  let wasmOptPath = findExe("wasm-opt")
+  let icWasmPath = findExe("ic-wasm")
+  let wasi2icPath = if skipWasi2ic: "" else: findExe("wasi2ic")
+  for (name, path) in [("nim", nimPath), ("wasm-opt", wasmOptPath),
+                       ("ic-wasm", icWasmPath), ("wasi2ic", wasi2icPath)]:
+    if name == "wasi2ic" and skipWasi2ic:
+      continue
+    if path.len == 0:
+      stderr.writeLine("Error: " & name & " not found on PATH." &
+        (if name == "wasm-opt": " Install Binaryen." else: ""))
       return 1
 
-  let outputPath = resolveOutputPath(originalDir)
+  # Keep intermediate files on the destination filesystem. Only publish
+  # the final artifact after every command succeeds.
+  ensureParentDir(outputPath)
+  let workDir = createTempDir(".nicp-build-", "", parentDir(outputPath))
+  defer:
+    removeDir(workDir)
+  let wasi = workDir / "wasi.wasm"
+  let converted = workDir / "converted.wasm"
+  let optimized = workDir / "optimized.wasm"
+  let shrunk = workDir / "shrunk.wasm"
+  let finalWasm = workDir / "final.wasm"
 
+  let nimExe = absolutePath(nimPath)
+  let optExe = absolutePath(wasmOptPath)
+  let icExe = absolutePath(icWasmPath)
+  let wasiExe = if skipWasi2ic: "" else: absolutePath(wasi2icPath)
   setCurrentDir(projectDir)
   defer:
     setCurrentDir(originalDir)
 
-  removeByGlob("*.wasm")
-  removeByGlob("*.wat")
-
-  # var nimCmd = if fileExists(projectDir / (projectName & ".nimble")) and projectName != "nicp_cdk":
-  #   "nimble c"
-  # else:
-  #   "nim c"
-  var nimCmd = "nim c"
+  var nimArgs = @[nimExe, "c"]
   if release:
-    nimCmd &= " -d:release"
-  nimCmd &= " -o:" & quoteShell(wasiTmp) & " " & quoteShell(mainPath)
+    nimArgs.add("-d:release")
+  nimArgs.add("-o:" & wasi)
+  nimArgs.add(mainPath)
+  result = runStage("Nim compile", nimArgs, wasi)
+  if result != 0:
+    return
 
-  echo nimCmd
-  let (nimOut, nimExit) = execCmdEx(nimCmd)
-  if nimExit != 0:
-    stderr.writeLine(nimOut)
-    return nimExit
-
-  if not fileExists(wasiTmp):
-    stderr.writeLine("Error: build did not produce " & wasiTmp & ".")
-    if nimOut.len > 0:
-      stderr.writeLine(nimOut)
-    return 1
-
-  if getEnv("NICP_SKIP_WASI2IC") == "1":
-    ## A canister with no WASI imports must not receive wasi2ic's stable
-    ## filesystem runtime: it owns stable memory and conflicts with apps that
-    ## deliberately manage stable memory themselves.
-    copyFile(wasiTmp, "main.wasm")
+  var input = wasi
+  if skipWasi2ic:
+    echo "wasi2ic: skipped (NICP_SKIP_WASI2IC=1)"
   else:
-    let wasi2icCmd = "wasi2ic " & quoteShell(wasiTmp) & " main.wasm"
-    echo wasi2icCmd
-    let (w2iOut, w2iExit) = execCmdEx(wasi2icCmd)
-    if w2iExit != 0:
-      stderr.writeLine(w2iOut)
-      return w2iExit
+    result = runStage("wasi2ic", @[wasiExe, wasi, converted], converted)
+    if result != 0:
+      return
+    input = converted
 
-  if fileExists(wasiTmp):
-    removeFile(wasiTmp)
+  result = runStage("wasm-opt", @[optExe, WasmOptFlags[wasmOpt], input,
+    "-o", optimized], optimized)
+  if result != 0:
+    return
+  result = runStage("ic-wasm shrink", @[icExe, optimized, "-o", shrunk,
+    "shrink"], shrunk)
+  if result != 0:
+    return
+  result = runStage("Candid metadata", @[icExe, shrunk, "-o", finalWasm,
+    "metadata", "candid:service", "-f", candidPath, "-v", "public"], finalWasm)
+  if result != 0:
+    return
 
-  const icWasmTmp = "main_ic_wasm.wasm"
-
-  if release:
-    let optimizeCmd = quoteShell(wasmOptPath) & " -O3 " & quoteShell("main.wasm") &
-      " -o " & quoteShell(icWasmTmp)
-    echo optimizeCmd
-    let (optOut, optExit) = execCmdEx(optimizeCmd)
-    if optExit != 0:
-      stderr.writeLine(optOut)
-      return optExit
-    moveFile(icWasmTmp, "main.wasm")
-
-  if release:
-    let shrinkCmd = "ic-wasm main.wasm -o " & quoteShell(icWasmTmp) & " shrink"
-    echo shrinkCmd
-    let (shrOut, shrExit) = execCmdEx(shrinkCmd)
-    if shrExit != 0:
-      stderr.writeLine(shrOut)
-      return shrExit
-    moveFile(icWasmTmp, "main.wasm")
-
-  if candidPath.len == 0:
-    stderr.writeLine(
-      "Error: backend.did not found. Expected backend.did, backend/backend.did, or <project>.did in the current project."
-    )
-    return 1
-
-  let candidCmd = "ic-wasm main.wasm -o " & quoteShell(icWasmTmp) &
-    " metadata candid:service -f " & quoteShell(candidPath) & " -v public"
-  echo candidCmd
-  let (candOut, candExit) = execCmdEx(candidCmd)
-  if candExit != 0:
-    stderr.writeLine(candOut)
-    return candExit
-  moveFile(icWasmTmp, "main.wasm")
-
-  if outputPath != absolutePath("main.wasm"):
-    ensureParentDir(outputPath)
-    copyFile("main.wasm", outputPath)
-
+  moveFile(finalWasm, outputPath)
+  echo "Build complete: ", outputPath, " (", getFileSize(outputPath),
+    " bytes, ", (getMonoTime() - started).inMilliseconds, " ms)"
   return 0
+
+proc compileWasm*(release: bool; wasmOpt: WasmOptLevel): int =
+  try:
+    return compileWasmImpl(release, wasmOpt)
+  except CatchableError as e:
+    stderr.writeLine("Build failed: " & e.msg)
+    return 1

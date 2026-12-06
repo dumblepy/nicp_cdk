@@ -8,6 +8,6 @@ when isMainModule:
   import cligen
   dispatchMulti(
     [new_impl.new], [c_headers_impl.cHeaders],
-    [development_build_impl.developmentBuild], [production_build_impl.productionBuild],
+    [development_build_impl.dev], [production_build_impl.build],
     [network_impl.network]
   )
