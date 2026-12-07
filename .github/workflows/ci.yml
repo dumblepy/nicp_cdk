@@ -160,7 +160,14 @@ jobs:
             test -n "$(find "$IC_WASI_POLYFILL_PATH" -maxdepth 1 -name "*.a" -print -quit)"
             wasm-opt --version
             icp --version
+            # dfxvm may install shims outside the default PATH.
+            export PATH="$HOME/.local/share/dfx/bin:$HOME/.local/bin:$PATH"
             dfx --version
+            if command -v nimlangserver >/dev/null && command -v readelf >/dev/null; then
+              if ! readelf -h "$(command -v nimlangserver)" | grep -Eq "Machine:.*X86-64"; then
+                echo "::warning::nimlangserver architecture differs from amd64; existing development-tool mismatch"
+              fi
+            fi
             forge --version
           '
 
@@ -175,6 +182,10 @@ jobs:
       - name: Print failure diagnostics
         if: failure()
         run: docker compose logs --no-color --tail 200 app anvil || true
+
+      - name: Record final disk usage
+        if: always()
+        run: bash scripts/ci/disk-report.sh after-tests >> "$GITHUB_STEP_SUMMARY"
 
       - name: Clean up isolated registry credentials
         if: always()

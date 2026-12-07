@@ -7,7 +7,10 @@ prepare=.github/workflows/prepare-app-image.yml
 publish=.github/workflows/publish-app-image.yml
 app=.github/workflows/app-image.yml
 for workflow in "$ci" "$prepare" "$publish" "$app"; do
-  ! grep -E '^[[:space:]]*if:[[:space:]]+!' "$workflow"
+  if grep -En '^[[:space:]]*if:[[:space:]]+!' "$workflow"; then
+    echo "Bare YAML negation in $workflow" >&2
+    exit 1
+  fi
   while IFS= read -r action; do
     case "$action" in
       actions/checkout@v7|docker/setup-buildx-action@v4|docker/build-push-action@v7|./.github/workflows/prepare-app-image.yml|./.github/workflows/publish-app-image.yml) ;;
