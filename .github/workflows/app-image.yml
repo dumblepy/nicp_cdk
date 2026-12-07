@@ -1,0 +1,83 @@
+name: App Toolchain Image
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docker/app/**'
+      - '.github/workflows/app-image.yml'
+      - '.github/workflows/prepare-app-image.yml'
+      - '.github/workflows/publish-app-image.yml'
+      - 'scripts/ci/**'
+      - 'compose.ci.yaml'
+  workflow_dispatch:
+    inputs:
+      bootstrap_candidate:
+        description: 'Create the candidate GHCR package if missing (owner only)'
+        type: boolean
+        default: false
+      bootstrap_main:
+        description: 'Initialize main GHCR package if missing (owner, main ref only)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: app-image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/main' && inputs.bootstrap_candidate != true && inputs.bootstrap_main != true
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/prepare-app-image.yml
+    with:
+      publish_main: true
+
+  publish:
+    needs: prepare
+    if: needs.prepare.outputs.publish == 'true'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/publish-app-image.yml
+    with:
+      publish_main: true
+      scope: ${{ needs.prepare.outputs.scope }}
+      key: ${{ needs.prepare.outputs.key }}
+      cache_from: ${{ needs.prepare.outputs.cache_from }}
+
+  bootstrap-package:
+    # An explicit owner dispatch can initialize a package without a PAT.
+    # Never use this as an automatic response to an authorization error.
+    if: github.event_name == 'workflow_dispatch' && ((inputs.bootstrap_candidate && !inputs.bootstrap_main) || (inputs.bootstrap_main && !inputs.bootstrap_candidate && github.ref == 'refs/heads/main')) && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Initialize GHCR package
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BOOTSTRAP_MAIN: ${{ inputs.bootstrap_main }}
+        run: |
+          set -euo pipefail
+          export DOCKER_CONFIG="$RUNNER_TEMP/bootstrap-docker"
+          install -d -m 700 "$DOCKER_CONFIG"
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"' EXIT
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          context="$(mktemp -d)"
+          printf 'FROM scratch\nLABEL org.opencontainers.image.source="https://github.com/%s"\nLABEL org.opencontainers.image.description="CI package initialization only"\n' "$GITHUB_REPOSITORY" > "$context/Dockerfile"
+          package="ghcr.io/${GITHUB_REPOSITORY,,}-app"
+          if [[ "$BOOTSTRAP_MAIN" != true ]]; then package="$package-pr"; fi
+          ref="$package:bootstrap"
+          docker build --platform linux/amd64 -t "$ref" "$context"
+          docker push "$ref"
+          rm -rf "$context"
+          echo "Initialized $ref; this tag is never used by test CI." >> "$GITHUB_STEP_SUMMARY"

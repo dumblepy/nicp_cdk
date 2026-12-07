@@ -1,0 +1,159 @@
+name: Prepare App Toolchain Image
+
+on:
+  workflow_call:
+    inputs:
+      publish_main:
+        type: boolean
+        default: false
+    outputs:
+      digest_ref:
+        value: ${{ jobs.plan.outputs.digest_ref }}
+      publish:
+        value: ${{ jobs.plan.outputs.publish }}
+      registry_read:
+        value: ${{ jobs.plan.outputs.registry_read }}
+      cache_from:
+        value: ${{ jobs.plan.outputs.cache_from }}
+      key:
+        value: ${{ jobs.plan.outputs.key }}
+      scope:
+        value: ${{ jobs.plan.outputs.scope }}
+      context:
+        value: ${{ jobs.plan.outputs.context }}
+      file:
+        value: ${{ jobs.plan.outputs.file }}
+      target:
+        value: ${{ jobs.plan.outputs.target }}
+      platform:
+        value: ${{ jobs.plan.outputs.platform }}
+      build_args:
+        value: ${{ jobs.plan.outputs.build_args }}
+
+jobs:
+  plan:
+    name: Resolve app image key and digest
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+      scope: ${{ steps.key.outputs.scope }}
+      context: ${{ steps.key.outputs.context }}
+      file: ${{ steps.key.outputs.file }}
+      target: ${{ steps.key.outputs.target }}
+      platform: ${{ steps.key.outputs.platform }}
+      build_args: ${{ steps.key.outputs.build_args }}
+      publish_ref: ${{ steps.key.outputs.publish_ref }}
+      cache_ref: ${{ steps.key.outputs.cache_ref }}
+      digest_ref: ${{ steps.resolve.outputs.digest_ref }}
+      registry_read: ${{ steps.resolve.outputs.registry_read }}
+      cache_from: ${{ steps.resolve.outputs.cache_from }}
+      publish: ${{ steps.resolve.outputs.publish }}
+    steps:
+      - name: Checkout test revision
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Run CI script selftests
+        run: bash scripts/ci/selftest.sh
+
+      - name: Determine dynamic branch trust
+        id: trust
+        env:
+          PUBLISH_MAIN: ${{ inputs.publish_main }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          APP_PR_PUBLISH_ENABLED: ${{ vars.APP_PR_PUBLISH_ENABLED != 'false' }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/ci/app-image-trust.py
+
+      - name: Compute app image identity
+        id: key
+        env:
+          APP_SCOPE: ${{ steps.trust.outputs.scope }}
+          APP_IMAGE_REFRESH_EPOCH: ${{ vars.APP_IMAGE_REFRESH_EPOCH }}
+        run: python3 scripts/ci/app-image-key.py key --scope "$APP_SCOPE"
+
+      - name: Prepare Docker config
+        run: |
+          install -d -m 700 "$RUNNER_TEMP/docker-config"
+          printf 'DOCKER_CONFIG=%s\n' "$RUNNER_TEMP/docker-config" >> "$GITHUB_ENV"
+
+      - name: Resolve existing image
+        id: resolve
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USER: ${{ github.actor }}
+          KEY: ${{ steps.key.outputs.key }}
+          SCOPE: ${{ steps.key.outputs.scope }}
+          CANDIDATE: ${{ steps.trust.outputs.candidate }}
+          MAIN_REF: ${{ steps.key.outputs.main_ref }}
+          CANDIDATE_REF: ${{ steps.key.outputs.candidate_ref }}
+          MAIN_CACHE: ${{ steps.key.outputs.main_cache }}
+          BRANCH_CACHE: ${{ steps.key.outputs.branch_cache }}
+        run: |
+          set -euo pipefail
+          readonly_fallback() {
+            echo "::warning::Read-only PR cannot authenticate to the registry; using local build without registry cache (not a cache miss)."
+            printf 'registry_read=false\npublish=false\ndigest_ref=\n' >> "$GITHUB_OUTPUT"
+            echo "- app image: read-only authorization fallback" >> "$GITHUB_STEP_SUMMARY"
+          }
+          if bash scripts/ci/app-image-registry.sh login; then
+            :
+          else
+            status=$?
+            if [[ "$status" == 4 && "$SCOPE" != main && "$CANDIDATE" != true ]]; then readonly_fallback; exit 0; fi
+            exit "$status"
+          fi
+          digest_ref=""
+          refs=("$MAIN_REF")
+          if [[ "$CANDIDATE" == true ]]; then refs+=("$CANDIDATE_REF"); fi
+          for ref in "${refs[@]}"; do
+            if digest_ref="$(bash scripts/ci/app-image-registry.sh probe "$ref")"; then
+              break
+            else
+              status=$?
+              case "$status" in
+                3) continue ;;
+                4)
+                  if [[ "$SCOPE" != main && "$CANDIDATE" != true ]]; then readonly_fallback; exit 0; fi
+                  if [[ "$ref" == "$CANDIDATE_REF" ]]; then
+                    echo "::error::Candidate package access denied. Check Manage Actions access, or run the explicit bootstrap candidate package workflow dispatch."
+                  fi
+                  exit 4 ;;
+
+                *) exit "$status" ;;
+              esac
+            fi
+          done
+          publish=false
+          if [[ -z "$digest_ref" && ( "$SCOPE" == main || "$CANDIDATE" == true ) ]]; then publish=true; fi
+          {
+            echo "registry_read=true"
+            echo "publish=$publish"
+            echo "digest_ref=$digest_ref"
+            echo 'cache_from<<APP_CACHE_EOF'
+            echo "type=registry,ref=$MAIN_CACHE"
+            if [[ "$CANDIDATE" == true ]]; then echo "type=registry,ref=$BRANCH_CACHE"; fi
+            echo APP_CACHE_EOF
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "## App toolchain image"
+            echo "- scope: $SCOPE"
+            echo "- key: $KEY"
+            echo "- digest: ${digest_ref:-miss}"
+            echo "- publish on miss: $publish"
+            if [[ "$SCOPE" == branch-* && "$CANDIDATE" != true && -z "$digest_ref" ]]; then
+              echo "- branch publisher disabled or administrator not verified; local fallback"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Clean up Docker registry credentials
+        if: always()
+        run: |
+          docker logout ghcr.io >/dev/null 2>&1 || true
+          rm -f "$RUNNER_TEMP/docker-config/config.json"
+

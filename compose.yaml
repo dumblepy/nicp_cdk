@@ -1,8 +1,8 @@
 services:
   anvil:
     build:
-      context: .
-      dockerfile: docker/anvil/develop.Dockerfile
+      context: docker/anvil
+      dockerfile: develop.Dockerfile
     tty: true
     ports:
       - 8545:8545
@@ -15,8 +15,8 @@ services:
 
   app:
     build:
-      context: .
-      dockerfile: docker/app/develop.Dockerfile
+      context: docker/app
+      dockerfile: develop.Dockerfile
     depends_on:
       - anvil
     tty: true

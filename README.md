@@ -403,3 +403,7 @@ For detailed storage and layout notes, see [docs/en/stable_memory.md](docs/en/st
 - [X] Ethersum example.  
 - [ ] Solana example.  
 - [ ] VetKey example.
+
+### CI build cache
+
+See [CI app toolchain image cache](docs/en/ci-build-cache.md) for GitHub Free setup, trust model and refresh/rollback procedures.
