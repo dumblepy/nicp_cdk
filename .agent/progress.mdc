@@ -9,3 +9,7 @@
 - [ ] P1/P2 stage・成果物 cache・retention の実測評価
 
 詳細は .agent/rules/branch/138-ci-build-cache.mdc を参照。実 CI の未検証項目を PASS としない。
+
+## 136-candid-vector-api-regression
+
+PR #137 で主要修正はマージ済み。独立したワイヤーフィクスチャ、両 API の契約テスト、API コメントを補強。新規テストの実行は未確認。詳細は .agent/rules/branch/136-candid-vector-api-regression.mdc を参照。

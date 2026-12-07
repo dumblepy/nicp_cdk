@@ -50,6 +50,53 @@ suite "Candid blob accessor":
       expect ValueError:
         discard invalid.getBlob()
 
+  test "CandidRecord blob and array access follow the same contract":
+    for original in @[newCandidBlob(bytes), newCandidVec(bytes),
+                      newCandidBlob(@[]), newCandidVecEmpty()]:
+      let record = candidValueToCandidRecord(original)
+      check record.getBlob() == original.getBlob()
+      let restored = recordToCandidValue(record)
+      check restored.kind == original.kind
+      check restored.getBlob() == original.getBlob()
+      if original.kind == ctBlob:
+        check record.kind == ckBlob
+        expect ValueError:
+          discard record.getArray()
+      else:
+        check record.kind == ckArray
+        check record.getArray().len == original.getItems().len
+
+    for invalid in @[newCandidVec(@[newCandidNat8(0'u8), newCandidNat(1'u)]),
+                      newCandidVec(@[newCandidValue(1'u16)]),
+                      newCandidVec(@[newCandidText("not a byte")]),
+                      newCandidNat8(1'u8), newCandidNull()]:
+      let record = candidValueToCandidRecord(invalid)
+      expect ValueError:
+        discard record.getBlob()
+
+  test "decode independent vec nat8 wire fixtures":
+    # DIDL, one type table entry (vec nat8), one argument of type 0.
+    # Use literal wire bytes rather than the encoder to isolate decoding.
+    let header = @[0x44'u8, 0x49'u8, 0x44'u8, 0x4c'u8, 0x01'u8,
+                   0x6d'u8, 0x7b'u8, 0x01'u8, 0x00'u8]
+    for payload in @[bytes, newSeq[uint8]()]:
+      let wire = header & @[uint8(payload.len)] & payload
+      let decoded = decodeCandidMessage(wire)
+      require decoded.values.len == 1
+      let value = decoded.values[0]
+      require value.kind == ctVec
+      check value.canConvertToBlob()
+      check value.getBlob() == payload
+      let items = value.getItems()
+      require items.len == payload.len
+      for i, item in items:
+        require item.kind == ctNat8
+        check item.nat8Val == payload[i]
+      let record = candidValueToCandidRecord(value)
+      require record.kind == ckArray
+      check record.getBlob() == payload
+      check record.getArray().len == payload.len
+
   test "decoded vec nat8 and decoded blob":
     for original in @[newCandidVec(bytes), newCandidBlob(bytes)]:
       let decoded = decodeCandidMessage(encodeCandidMessage(@[original]))
