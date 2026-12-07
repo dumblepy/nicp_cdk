@@ -1,0 +1,161 @@
+name: Publish App Toolchain Image
+
+on:
+  workflow_call:
+    inputs:
+      publish_main:
+        type: boolean
+        default: false
+      scope:
+        type: string
+        required: true
+      key:
+        type: string
+        required: true
+      cache_from:
+        type: string
+        default: ''
+    outputs:
+      digest_ref:
+        value: ${{ jobs.publish.outputs.digest_ref }}
+
+jobs:
+  publish:
+    name: Publish app image on miss
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    # Serialize all writes to a scope (including the mutable registry layer cache).
+    # Both main callers use the same group. Re-probe after acquiring this lock.
+    concurrency:
+      group: app-toolchain-publish-${{ inputs.scope }}
+      cancel-in-progress: false
+    # Free-plan model: the repository token can write both packages. Only trusted
+    # repository writers are permitted; scope naming is not a security boundary.
+    outputs:
+      digest_ref: ${{ steps.result.outputs.digest_ref }}
+    steps:
+      - name: Checkout same test revision
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Prepare Docker config
+        run: |
+          install -d -m 700 "$RUNNER_TEMP/docker-config"
+          printf 'DOCKER_CONFIG=%s\n' "$RUNNER_TEMP/docker-config" >> "$GITHUB_ENV"
+
+      - name: Recheck branch publisher eligibility
+        id: trust
+        env:
+          PUBLISH_MAIN: ${{ inputs.publish_main }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          APP_PR_PUBLISH_ENABLED: ${{ vars.APP_PR_PUBLISH_ENABLED != 'false' }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EXPECTED_SCOPE: ${{ inputs.scope }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/app-image-trust.py
+          grep -Fx "scope=$EXPECTED_SCOPE" "$GITHUB_OUTPUT"
+          if [[ "$PUBLISH_MAIN" != true ]]; then
+            grep -Fx 'candidate=true' "$GITHUB_OUTPUT"
+          fi
+
+      - name: Recompute and verify image identity
+        id: key
+        env:
+          APP_SCOPE: ${{ inputs.scope }}
+          EXPECTED_KEY: ${{ inputs.key }}
+          APP_IMAGE_REFRESH_EPOCH: ${{ vars.APP_IMAGE_REFRESH_EPOCH }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/app-image-key.py key --scope "$APP_SCOPE"
+          grep -Fx "key=$EXPECTED_KEY" "$GITHUB_OUTPUT"
+
+      - name: Log in with repository GITHUB_TOKEN
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USER: ${{ github.actor }}
+        run: bash scripts/ci/app-image-registry.sh login
+
+      - name: Recheck manifest under publish lock
+        id: recheck
+        env:
+          REF: ${{ steps.key.outputs.publish_ref }}
+        run: |
+          set -euo pipefail
+          if digest_ref="$(bash scripts/ci/app-image-registry.sh probe "$REF")"; then
+            echo "digest_ref=$digest_ref" >> "$GITHUB_OUTPUT"
+            echo "Concurrent publisher already completed $digest_ref"
+          else
+            status=$?
+            [[ "$status" == 3 ]] || exit "$status"
+          fi
+
+      - name: Free disk for cold build
+        if: steps.recheck.outputs.digest_ref == ''
+        run: |
+          MIN_FREE_GB=40 bash scripts/ci/free-disk.sh
+          bash scripts/ci/require-disk.sh 30
+
+      - name: Set up Docker Buildx
+        if: steps.recheck.outputs.digest_ref == ''
+        uses: docker/setup-buildx-action@v4
+
+      - name: Record cold build start
+        id: build-start
+        if: steps.recheck.outputs.digest_ref == ''
+        run: |
+          echo "timestamp=$(date +%s)" >> "$GITHUB_OUTPUT"
+          df -h / >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build and publish app toolchain
+        id: build
+        if: steps.recheck.outputs.digest_ref == ''
+        uses: docker/build-push-action@v7
+        with:
+          context: ${{ steps.key.outputs.context }}
+          file: ${{ steps.key.outputs.file }}
+          target: ${{ steps.key.outputs.target }}
+          platforms: ${{ steps.key.outputs.platform }}
+          build-args: ${{ steps.key.outputs.build_args }}
+          tags: ${{ steps.key.outputs.publish_ref }}
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          push: true
+          pull: true
+          cache-from: ${{ inputs.cache_from }}
+          cache-to: type=registry,ref=${{ steps.key.outputs.cache_ref }},mode=max,ignore-error=true
+
+      - name: Resolve published digest
+        id: result
+        env:
+          EXISTING: ${{ steps.recheck.outputs.digest_ref }}
+          REF: ${{ steps.key.outputs.publish_ref }}
+          BUILT_DIGEST: ${{ steps.build.outputs.digest }}
+          BUILD_STARTED: ${{ steps.build-start.outputs.timestamp }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$EXISTING" ]]; then
+            resolved="$EXISTING"
+          else
+            resolved="$(bash scripts/ci/app-image-registry.sh probe "$REF")"
+            [[ "$resolved" == "${REF%:*}@$BUILT_DIGEST" ]] || {
+              echo "::error::published digest does not match Buildx result"; exit 1;
+            }
+          fi
+          echo "digest_ref=$resolved" >> "$GITHUB_OUTPUT"
+          echo "- resolved image: $resolved" >> "$GITHUB_STEP_SUMMARY"
+          if [[ -n "$BUILD_STARTED" ]]; then
+            echo "- cold build/push: $(( $(date +%s) - BUILD_STARTED ))s" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- existing manifest reused under lock" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "- scope: ${{ inputs.scope }}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Clean up Docker registry credentials
+        if: always()
+        run: |
+          docker logout ghcr.io >/dev/null 2>&1 || true
+          rm -f "$RUNNER_TEMP/docker-config/config.json"

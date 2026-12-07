@@ -222,3 +222,7 @@ cargo build --release --target wasm32-wasip1
 ```
 
 `/application/src/rust_ic0/target/wasm32-unknown-unknown/release/libic0.a` が作られる
+
+### CI ビルドキャッシュ
+
+[CI 開発用イメージキャッシュ](ci-build-cache.md) に GitHub Free の設定、信頼モデル、refresh・切り戻し手順を記載しています。

@@ -1,0 +1,31 @@
+---
+description: 138-ci-build-cache ブランチでの開発時に読み込む
+alwaysApply: false
+---
+# Issue #138 CI build cache
+
+GitHub Free の共有 GITHUB_TOKEN モデルで app image の GHCR 永続化を実装する。CDK API/ABI/production build と runTest.sh は変更しない。
+
+## 進捗
+- [x] 現行 main と synoria-wallet v2 のコード・信頼モデルを確認
+- [x] key/trust/registry helper、selftest、reusable prepare/publish、main/branch/bootstrap 経路を実装
+- [x] scope registry cache、CI Compose no-build、Anvil GHA cache、disk guard、運用 docs を実装
+- [ ] shell/Python selftest、actionlint、Compose config、実 runner smoke/full CI を実行
+- [ ] package ACL / visibility / writer trust、bootstrap、cold/warm baseline、fork/parallel/refresh を実測
+- [ ] 計測後に stage 分割、artifact cache、retention を評価
+
+## 参考資料
+- https://github.com/dumblepy/nicp_cdk/issues/138
+- https://github.com/dumblepy/synoria-wallet/issues/101
+- https://github.com/dumblepy/synoria-wallet/tree/d66af810417a15cf1feea0e402ae3eaebf757e8f
+
+## 調査結果・設計まとめ
+- main と candidate の package 名は論理分離。共有 token のため全 writer の信頼が必要。
+- nicp_cdk に旧 image の存在は確認していないので legacy import は導入しない。
+- main package の初回認可エラーにも備え owner-only bootstrap_main を追加。
+- CI は image-only compose.ci.yaml、ローカルは compose.yaml。app/anvil context を専用 directory に縮小。
+- 40GB cleanup / 30GB cold build 下限は暫定。参照元の時間を本 repository の実測値にしない。
+- Git clone は実行環境の DNS 制限で不能。GitHub API 経由で実装。実行検証は未確認。
+
+## CI 修正（run 47729406407）
+- ジョブ生成前に失敗。ci.yml の plain run scalar 内の `: ` が YAML 構文エラーになることを確認し、block scalar に修正。4 workflow に同種の記述が残っていないことを確認し、契約 selftest に回帰チェックを追加。修正後の実 CI は未確認。

@@ -2,53 +2,197 @@ name: CI
 
 on:
   pull_request:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - '.agent/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: nicp-cdk-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
+  prepare-app-image:
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/prepare-app-image.yml
+    with:
+      publish_main: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+
+  publish-app-image:
+    needs: prepare-app-image
+    if: ${{ needs.prepare-app-image.outputs.publish == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]' }}
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/publish-app-image.yml
+    with:
+      publish_main: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+      scope: ${{ needs.prepare-app-image.outputs.scope }}
+      key: ${{ needs.prepare-app-image.outputs.key }}
+      cache_from: ${{ needs.prepare-app-image.outputs.cache_from }}
+
   test:
+    needs: [prepare-app-image, publish-app-image]
+    if: ${{ always() && !cancelled() }}
+    permissions:
+      contents: read
+      packages: read
     runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      COMPOSE_PROJECT_NAME: nicp-cdk
+      COMPOSE_FILE: compose.ci.yaml
     steps:
+      - name: Verify image preparation result
+        env:
+          PLAN_RESULT: ${{ needs.prepare-app-image.result }}
+          PUBLISH_RESULT: ${{ needs.publish-app-image.result }}
+          PUBLISH_REQUIRED: ${{ needs.prepare-app-image.outputs.publish }}
+          DIGEST_REF: ${{ needs.publish-app-image.outputs.digest_ref || needs.prepare-app-image.outputs.digest_ref }}
+          EXPECT_MAIN: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+        run: |
+          set -euo pipefail
+          [[ "$PLAN_RESULT" == success ]] || { echo "::error::image preparation failed"; exit 1; }
+          if [[ "$PUBLISH_REQUIRED" == true ]]; then
+            [[ "$PUBLISH_RESULT" == success && -n "$DIGEST_REF" ]] || { echo "::error::required image publication failed"; exit 1; }
+          fi
+          if [[ "$EXPECT_MAIN" == true ]]; then
+            [[ -n "$DIGEST_REF" ]] || { echo "::error::main image digest missing"; exit 1; }
+          fi
+          echo "App image: ${DIGEST_REF:-local fallback}" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           submodules: recursive
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: Detect docker changes
-        id: docker-changes
-        uses: dorny/paths-filter@v3
-        with:
-          filters: |
-            docker:
-              - 'compose.yaml'
-              - 'docker/**/*.Dockerfile'
+      - name: Prepare Docker config
+        run: |
+          install -d -m 700 "$RUNNER_TEMP/docker-config"
+          printf 'DOCKER_CONFIG=%s\n' "$RUNNER_TEMP/docker-config" >> "$GITHUB_ENV"
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+      - name: Log in to GHCR (read only)
+        if: needs.prepare-app-image.outputs.registry_read == 'true'
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USER: ${{ github.actor }}
+        run: bash scripts/ci/app-image-registry.sh login
 
-      - name: Decide whether to build images
-        id: need-build
+      - name: Free disk for app image
+        run: MIN_FREE_GB=40 bash scripts/ci/free-disk.sh
+
+      - name: Pull prebuilt app image by digest
+        if: needs.publish-app-image.outputs.digest_ref != '' || needs.prepare-app-image.outputs.digest_ref != ''
+        env:
+          DIGEST_REF: ${{ needs.publish-app-image.outputs.digest_ref || needs.prepare-app-image.outputs.digest_ref }}
+          PLATFORM: ${{ needs.prepare-app-image.outputs.platform }}
         run: |
           set -euo pipefail
-          need_build="${{ steps.docker-changes.outputs.docker }}"
-          if [ "$need_build" != "true" ]; then
-            if ! docker image inspect local/anvil:ci local/app:ci >/dev/null 2>&1; then
-              need_build="true"
-            fi
-          fi
-          echo "need_build=$need_build" >> "$GITHUB_OUTPUT"
+          started=$(date +%s)
+          bash scripts/ci/app-image-registry.sh pull "$DIGEST_REF" "$PLATFORM"
+          echo "- app image pull: $(( $(date +%s) - started ))s ($DIGEST_REF)" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Build images (compose)
-        if: steps.need-build.outputs.need_build == 'true'
-        uses: docker/bake-action@v5
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Check disk headroom for local build
+        if: needs.publish-app-image.outputs.digest_ref == '' && needs.prepare-app-image.outputs.digest_ref == ''
+        run: bash scripts/ci/require-disk.sh 30
+
+      - name: Record local build start
+        id: local-start
+        if: needs.publish-app-image.outputs.digest_ref == '' && needs.prepare-app-image.outputs.digest_ref == ''
+        run: echo "timestamp=$(date +%s)" >> "$GITHUB_OUTPUT"
+
+      - name: Build app image (read-only local fallback)
+        if: needs.publish-app-image.outputs.digest_ref == '' && needs.prepare-app-image.outputs.digest_ref == ''
+        uses: docker/build-push-action@v7
         with:
-          files: compose.yaml
+          context: ${{ needs.prepare-app-image.outputs.context }}
+          file: ${{ needs.prepare-app-image.outputs.file }}
+          target: ${{ needs.prepare-app-image.outputs.target }}
+          platforms: ${{ needs.prepare-app-image.outputs.platform }}
+          build-args: ${{ needs.prepare-app-image.outputs.build_args }}
+          tags: local/app:ci
           load: true
-          set: |
-            *.cache-from=type=gha
-            *.cache-to=type=gha,mode=max
+          pull: true
+          cache-from: ${{ needs.prepare-app-image.outputs.cache_from }}
+
+      - name: Record local build time
+        if: steps.local-start.outputs.timestamp != ''
+        env:
+          STARTED: ${{ steps.local-start.outputs.timestamp }}
+        run: |
+          echo "- local app build/load: $(( $(date +%s) - STARTED ))s" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build cached Anvil image
+        uses: docker/build-push-action@v7
+        with:
+          context: docker/anvil
+          file: docker/anvil/develop.Dockerfile
+          platforms: linux/amd64
+          tags: local/anvil:ci
+          load: true
+          cache-from: type=gha,scope=nicp-cdk-anvil
+          cache-to: type=gha,scope=nicp-cdk-anvil,mode=max,ignore-error=true
+
+      - name: Validate app and Anvil images
+        run: |
+          set -euo pipefail
+          docker image inspect local/app:ci local/anvil:ci >/dev/null
+          docker run --rm --entrypoint bash local/app:ci -lc '
+            set -e
+            test "$(uname -m)" = x86_64
+            nim -v
+            nimble -v
+            wasi2ic --version
+            ic-wasm --version
+            "$WASI_SDK_PATH/bin/clang" --version
+            test -n "$(find "$IC_WASI_POLYFILL_PATH" -maxdepth 1 -name "*.a" -print -quit)"
+            wasm-opt --version
+            icp --version
+            # dfxvm may install shims outside the default PATH.
+            export PATH="$HOME/.local/share/dfx/bin:$HOME/.local/bin:$PATH"
+            dfx --version
+            if command -v nimlangserver >/dev/null && command -v readelf >/dev/null; then
+              if ! readelf -h "$(command -v nimlangserver)" | grep -Eq "Machine:.*X86-64"; then
+                echo "::warning::nimlangserver architecture differs from amd64; existing development-tool mismatch"
+              fi
+            fi
+            forge --version
+          '
 
       - name: Run tests
         run: |
           set -euo pipefail
-          docker compose up -d --wait --wait-timeout 60
-          docker compose run --rm --no-TTY app ./runTest.sh
+          started=$(date +%s)
+          trap 'echo "- test elapsed: $(( $(date +%s) - started ))s" >> "$GITHUB_STEP_SUMMARY"' EXIT
+          docker compose up -d --no-build --wait --wait-timeout 60
+          docker compose run --rm --no-TTY --no-deps app ./runTest.sh
+
+      - name: Print failure diagnostics
+        if: failure()
+        run: docker compose logs --no-color --tail 200 app anvil || true
+
+      - name: Record final disk usage
+        if: always()
+        run: bash scripts/ci/disk-report.sh after-tests >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Clean up isolated registry credentials
+        if: always()
+        run: |
+          export DOCKER_CONFIG="$RUNNER_TEMP/docker-config"
+          if [[ -d "$DOCKER_CONFIG" ]]; then
+            docker logout ghcr.io >/dev/null 2>&1 || true
+            rm -f "$DOCKER_CONFIG/config.json"
+          fi
