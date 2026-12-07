@@ -11,6 +11,12 @@ for workflow in "$ci" "$prepare" "$publish" "$app"; do
     echo "Bare YAML negation in $workflow" >&2
     exit 1
   fi
+  # Shell quotes inside an unquoted YAML run scalar do not protect ': '.
+  # Require a block scalar or a YAML-quoted scalar in that case.
+  if grep -En "^[[:space:]]*run:[[:space:]]+[^[:space:]|>\"'][^:]*:[[:space:]]" "$workflow"; then
+    echo "Ambiguous YAML run scalar in $workflow; use run: |" >&2
+    exit 1
+  fi
   while IFS= read -r action; do
     case "$action" in
       actions/checkout@v7|docker/setup-buildx-action@v4|docker/build-push-action@v7|./.github/workflows/prepare-app-image.yml|./.github/workflows/publish-app-image.yml) ;;

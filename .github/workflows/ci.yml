@@ -132,7 +132,8 @@ jobs:
         if: steps.local-start.outputs.timestamp != ''
         env:
           STARTED: ${{ steps.local-start.outputs.timestamp }}
-        run: echo "- local app build/load: $(( $(date +%s) - STARTED ))s" >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          echo "- local app build/load: $(( $(date +%s) - STARTED ))s" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build cached Anvil image
         uses: docker/build-push-action@v7

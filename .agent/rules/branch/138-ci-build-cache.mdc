@@ -26,3 +26,6 @@ GitHub Free の共有 GITHUB_TOKEN モデルで app image の GHCR 永続化を�
 - CI は image-only compose.ci.yaml、ローカルは compose.yaml。app/anvil context を専用 directory に縮小。
 - 40GB cleanup / 30GB cold build 下限は暫定。参照元の時間を本 repository の実測値にしない。
 - Git clone は実行環境の DNS 制限で不能。GitHub API 経由で実装。実行検証は未確認。
+
+## CI 修正（run 47729406407）
+- ジョブ生成前に失敗。ci.yml の plain run scalar 内の `: ` が YAML 構文エラーになることを確認し、block scalar に修正。4 workflow に同種の記述が残っていないことを確認し、契約 selftest に回帰チェックを追加。修正後の実 CI は未確認。
