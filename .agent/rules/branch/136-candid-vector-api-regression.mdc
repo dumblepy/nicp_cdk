@@ -1,0 +1,20 @@
+---
+description: Issue #136 Candid blob/vector API regression coverage
+alwaysApply: false
+---
+# 136-candid-vector-api-regression
+
+## 進捗
+- [x] main と PR #137 の既存修正・CI 成功を確認
+- [x] 独立した vec nat8 ワイヤーフィクスチャと両 API の契約テストを追加
+- [x] CandidRecord の API コメントを明確化
+- [ ] 新規テストの Nim 実行と CI 確認（実行環境なし）
+
+## 参考資料
+- https://github.com/dumblepy/nicp_cdk/issues/136
+- https://github.com/dumblepy/nicp_cdk/pull/137
+
+## 調査結果・設計まとめ
+既存の main は nat8Val 修正と ctBlob/ctVec 対応を実装済み。
+公開 API の変更や暗黙変換の追加はせず、エンコーダーに依存しない
+デコード検証と CandidRecord の Blob/Array 契約の回帰テストを補強する。

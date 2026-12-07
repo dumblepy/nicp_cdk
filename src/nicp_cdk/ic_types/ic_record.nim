@@ -150,7 +150,8 @@ proc getStr*(cv: CandidRecord): string =
   cv.strVal
 
 proc getBlob*(cv: CandidRecord): seq[uint8] =
-  ## バイト列を取得
+  ## Return bytes from ckBlob or a ckArray containing only ckNat8 elements.
+  ## Empty blobs and arrays are accepted. Other kinds raise ValueError.
   case cv.kind:
   of ckBlob:
     cv.blobVal
@@ -160,7 +161,8 @@ proc getBlob*(cv: CandidRecord): seq[uint8] =
     raise newException(ValueError, &"Expected Blob or Array, got {cv.kind}")
 
 proc getArray*(cv: CandidRecord): seq[CandidRecord] =
-  ## 配列の要素を取得
+  ## Return ckArray elements as CandidRecord values; ckBlob is not an array.
+  ## Other kinds raise ValueError. Use getBlob for byte sequences.
   if cv.kind != ckArray:
     raise newException(ValueError, &"Expected Array, got {cv.kind}")
   cv.elems
@@ -168,7 +170,8 @@ proc getArray*(cv: CandidRecord): seq[CandidRecord] =
 # ===== インデックス演算子（レコード用） =====
 
 proc `[]`*(cv: CandidRecord, key: string): CandidRecord =
-  ## レコードのフィールドにアクセス（存在しない場合は例外）
+  ## Return a field as CandidRecord, first looking up the literal key and
+  ## then its decimal Candid hash. For vector fields, use getArray().
   if cv.kind != ckRecord:
     raise newException(ValueError, &"Cannot index {cv.kind} with string key")
   
